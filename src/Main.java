@@ -52,7 +52,25 @@ public class Main {
                 return error("A file argument is too long.");
             }
         }
+        if (command.equals("register")) {
+            char[] password = null;
 
+            try {
+                password = PasswordInput.readConfirmed();
+
+                System.err.println(
+                    "Password input accepted. Registration is not implemented yet; "
+                    + "no account was created."
+                );
+                return 2;
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                return error(e.getMessage());
+            } finally {
+                if (password != null) {
+                    java.util.Arrays.fill(password, '\0');
+                }
+            }
+        }
         // Fail explicitly until the actual operation is implemented.
         System.err.println(
             "Command recognised, but this operation is not implemented yet."
