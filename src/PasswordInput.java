@@ -2,9 +2,11 @@ import java.io.Console;
 import java.util.Arrays;
 
 public final class PasswordInput {
+
     private PasswordInput() {
     }
 
+    // Used during registration: enter and confirm a new password.
     public static char[] readConfirmed() {
         Console console = System.console();
 
@@ -17,7 +19,9 @@ public final class PasswordInput {
         char[] password = console.readPassword("Password: ");
 
         if (password == null) {
-            throw new IllegalArgumentException("Password entry cancelled.");
+            throw new IllegalArgumentException(
+                "Password entry cancelled."
+            );
         }
 
         boolean accepted = false;
@@ -46,6 +50,7 @@ public final class PasswordInput {
 
             accepted = true;
             return password;
+
         } finally {
             if (confirmation != null) {
                 Arrays.fill(confirmation, '\0');
@@ -55,5 +60,34 @@ public final class PasswordInput {
                 Arrays.fill(password, '\0');
             }
         }
+    }
+
+    // Used during authentication: enter an existing password once.
+    public static char[] read() {
+        Console console = System.console();
+
+        if (console == null) {
+            throw new IllegalStateException(
+                "Run this program from an interactive terminal."
+            );
+        }
+
+        char[] password = console.readPassword("Password: ");
+
+        if (password == null) {
+            throw new IllegalArgumentException(
+                "Password entry cancelled."
+            );
+        }
+
+        if (password.length < 10 || password.length > 128) {
+            Arrays.fill(password, '\0');
+
+            throw new IllegalArgumentException(
+                "Invalid username or password."
+            );
+        }
+
+        return password;
     }
 }

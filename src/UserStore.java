@@ -123,4 +123,100 @@ public final class UserStore {
             }
         }
     }
+    public boolean authenticate(String username, char[] password)
+        throws IOException, GeneralSecurityException {
+
+        if (username == null
+                || !username.matches("[a-z][a-z0-9_]{2,31}")) {
+            throw new IllegalArgumentException("Invalid username.");
+        }
+
+        if (password == null
+                || password.length < 10
+                || password.length > 128) {
+            return false;
+        }
+
+        Path account = directory.resolve(username + ".account");
+        byte[] contents;
+
+        try {
+            PosixFileAttributes attributes = Files.readAttributes(
+                account,
+                PosixFileAttributes.class,
+                LinkOption.NOFOLLOW_LINKS
+            );
+
+            UserPrincipal owner = Files.getOwner(
+                directory, LinkOption.NOFOLLOW_LINKS
+            );
+
+            if (!attributes.isRegularFile()
+                    || !attributes.owner().equals(owner)
+                    || !attributes.permissions().equals(FILE_PERMISSIONS)) {
+                throw new IOException("Unsafe account file.");
+            }
+
+            try (java.io.InputStream input = Files.newInputStream(
+                    account,
+                    StandardOpenOption.READ,
+                    LinkOption.NOFOLLOW_LINKS)) {
+
+                // Read one extra byte to detect an oversized record.
+                contents = input.readNBytes(1025);
+            }
+
+        } catch (java.nio.file.NoSuchFileException e) {
+            // Still perform password hashing for an unknown username.
+            // This reduces the obvious timing difference, but does not
+            // guarantee identical timing for all authentication attempts.
+            PasswordHasher.verify(
+                password,
+                new byte[PasswordHasher.SALT_BYTES],
+                new byte[PasswordHasher.HASH_BYTES]
+            );
+            return false;
+        }
+
+        if (contents.length > 1024) {
+            throw new IOException("Account record is too large.");
+        }
+
+        String record = new String(contents, StandardCharsets.UTF_8);
+        String[] lines = record.split("\n", -1);
+
+        // Accept exactly the format written by register().
+        if (lines.length != 6
+                || !lines[0].equals("version=1")
+                || !lines[1].equals("algorithm=PBKDF2WithHmacSHA256")
+                || !lines[2].equals(
+                    "iterations=" + PasswordHasher.ITERATIONS)
+                || !lines[3].startsWith("salt=")
+                || !lines[4].startsWith("hash=")
+                || !lines[5].isEmpty()) {
+            throw new IOException("Invalid account record.");
+        }
+
+        byte[] salt;
+        byte[] expectedHash;
+
+        try {
+            Base64.Decoder decoder = Base64.getDecoder();
+            salt = decoder.decode(lines[3].substring(5));
+            expectedHash = decoder.decode(lines[4].substring(5));
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Invalid account encoding.", e);
+        }
+
+        try {
+            if (salt.length != PasswordHasher.SALT_BYTES
+                    || expectedHash.length != PasswordHasher.HASH_BYTES) {
+                throw new IOException("Invalid account record.");
+            }
+
+            return PasswordHasher.verify(password, salt, expectedHash);
+        } finally {
+            Arrays.fill(expectedHash, (byte) 0);
+        }
+    }
 }

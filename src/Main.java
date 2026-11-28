@@ -86,11 +86,38 @@ public class Main {
                     }
                 }
             }
-        // Fail explicitly until the actual operation is implemented.
-        System.err.println(
-            "Command recognised, but this operation is not implemented yet."
-        );
-        return 2;
+                char[] password = null;
+
+        try {
+            UserStore users = new UserStore();
+            password = PasswordInput.read();
+
+            if (!users.authenticate(username, password)) {
+                return error("Invalid username or password.");
+            }
+
+            System.err.println(
+                "Authentication successful. "
+                + "This file operation is not implemented yet."
+            );
+            return 2;
+
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return error(e.getMessage());
+
+        } catch (java.security.GeneralSecurityException e) {
+            return error("Authentication could not be completed.");
+
+        } catch (java.io.IOException | UnsupportedOperationException e) {
+            return error(
+                "Account storage is unavailable, unsafe, or invalid."
+            );
+
+        } finally {
+            if (password != null) {
+                java.util.Arrays.fill(password, '\0');
+            }
+        }
     }
 
     private static int error(String message) {
