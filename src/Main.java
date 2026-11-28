@@ -52,25 +52,40 @@ public class Main {
                 return error("A file argument is too long.");
             }
         }
-        if (command.equals("register")) {
-            char[] password = null;
+            if (command.equals("register")) {
+                char[] password = null;
 
-            try {
-                password = PasswordInput.readConfirmed();
+                try {
+                    UserStore users = new UserStore();
+                    password = PasswordInput.readConfirmed();
 
-                System.err.println(
-                    "Password input accepted. Registration is not implemented yet; "
-                    + "no account was created."
-                );
-                return 2;
-            } catch (IllegalArgumentException | IllegalStateException e) {
-                return error(e.getMessage());
-            } finally {
-                if (password != null) {
-                    java.util.Arrays.fill(password, '\0');
+                    users.register(username, password);
+
+                    System.out.println("Account created successfully.");
+                    return 0;
+
+                } catch (java.nio.file.FileAlreadyExistsException e) {
+                    return error("That username is already registered.");
+
+                } catch (IllegalArgumentException | IllegalStateException e) {
+                    return error(e.getMessage());
+
+                } catch (java.security.GeneralSecurityException e) {
+                    return error(
+                        "Password processing failed. Account not created."
+                    );
+
+                } catch (java.io.IOException | UnsupportedOperationException e) {
+                    return error(
+                        "Account storage is unavailable or its permissions are unsafe."
+                    );
+
+                } finally {
+                    if (password != null) {
+                        java.util.Arrays.fill(password, '\0');
+                    }
                 }
             }
-        }
         // Fail explicitly until the actual operation is implemented.
         System.err.println(
             "Command recognised, but this operation is not implemented yet."
