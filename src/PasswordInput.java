@@ -24,9 +24,9 @@ public final class PasswordInput {
         char[] confirmation = null;
 
         try {
-            if (password.length < 15 || password.length > 128) {
+            if (password.length < 10 || password.length > 128) {
                 throw new IllegalArgumentException(
-                    "Use a password between 15 and 128 characters."
+                    "Use a password between 10 and 128 characters."
                 );
             }
 
