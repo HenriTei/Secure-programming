@@ -1,0 +1,581 @@
+[1mdiff --git a/src/FileStore.java b/src/FileStore.java[m
+[1mnew file mode 100644[m
+[1mindex 0000000..9fe7198[m
+[1m--- /dev/null[m
+[1m+++ b/src/FileStore.java[m
+[36m@@ -0,0 +1,461 @@[m
+[32m+[m[32mimport java.io.DataOutputStream;[m
+[32m+[m[32mimport java.io.IOException;[m
+[32m+[m[32mimport java.io.InputStream;[m
+[32m+[m[32mimport java.nio.charset.StandardCharsets;[m
+[32m+[m[32mimport java.nio.file.FileAlreadyExistsException;[m
+[32m+[m[32mimport java.nio.file.Files;[m
+[32m+[m[32mimport java.nio.file.LinkOption;[m
+[32m+[m[32mimport java.nio.file.Path;[m
+[32m+[m[32mimport java.nio.file.StandardOpenOption;[m
+[32m+[m[32mimport java.nio.file.attribute.PosixFileAttributes;[m
+[32m+[m[32mimport java.nio.file.attribute.PosixFilePermission;[m
+[32m+[m[32mimport java.nio.file.attribute.PosixFilePermissions;[m
+[32m+[m[32mimport java.nio.file.attribute.UserPrincipal;[m
+[32m+[m[32mimport java.security.GeneralSecurityException;[m
+[32m+[m[32mimport java.util.Arrays;[m
+[32m+[m[32mimport java.util.Set;[m
+[32m+[m[32mimport java.util.UUID;[m
+[32m+[m
+[32m+[m[32mpublic final class FileStore {[m
+[32m+[m[32m    private static final Set<PosixFilePermission> DIRECTORY_PERMISSIONS =[m
+[32m+[m[32m        PosixFilePermissions.fromString("rwx------");[m
+[32m+[m
+[32m+[m[32m    private static final Set<PosixFilePermission> FILE_PERMISSIONS =[m
+[32m+[m[32m        PosixFilePermissions.fromString("rw-------");[m
+[32m+[m
+[32m+[m[32m    // Identifies version 1 of our encrypted-file format: "SFM1".[m
+[32m+[m[32m    private static final int FORMAT_MAGIC = 0x53464D31;[m
+[32m+[m
+[32m+[m[32m    private final Path applicationDirectory;[m
+[32m+[m[32m    private final Path userDirectory;[m
+[32m+[m[32m    private final String username;[m
+[32m+[m
+[32m+[m[32m    // Main must authenticate the user before constructing this object.[m
+[32m+[m[32m    public FileStore(UserStore users, String username) throws IOException {[m
+[32m+[m[32m        if (username == null[m
+[32m+[m[32m                || !username.matches("[a-z][a-z0-9_]{2,31}")) {[m
+[32m+[m[32m            throw new IllegalArgumentException("Invalid username.");[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        this.username = username;[m
+[32m+[m[32m        applicationDirectory = users.storageDirectory();[m
+[32m+[m[32m        userDirectory = applicationDirectory.resolve(username + ".files");[m
+[32m+[m
+[32m+[m[32m        try {[m
+[32m+[m[32m            Files.createDirectory([m
+[32m+[m[32m                userDirectory,[m
+[32m+[m[32m                PosixFilePermissions.asFileAttribute(DIRECTORY_PERMISSIONS)[m
+[32m+[m[32m            );[m
+[32m+[m[32m        } catch (FileAlreadyExistsException e) {[m
+[32m+[m[32m            // Validate the existing directory below.[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        UserPrincipal owner = Files.getOwner([m
+[32m+[m[32m            applicationDirectory, LinkOption.NOFOLLOW_LINKS[m
+[32m+[m[32m        );[m
+[32m+[m
+[32m+[m[32m        PosixFileAttributes attributes = Files.readAttributes([m
+[32m+[m[32m            userDirectory,[m
+[32m+[m[32m            PosixFileAttributes.class,[m
+[32m+[m[32m            LinkOption.NOFOLLOW_LINKS[m
+[32m+[m[32m        );[m
+[32m+[m
+[32m+[m[32m        if (!attributes.isDirectory()[m
+[32m+[m[32m                || !attributes.owner().equals(owner)[m
+[32m+[m[32m                || !attributes.permissions().equals(DIRECTORY_PERMISSIONS)) {[m
+[32m+[m[32m            throw new IOException("Unsafe user storage directory.");[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    public String encrypt(Path source, char[] password)[m
+[32m+[m[32m            throws IOException, GeneralSecurityException {[m
+[32m+[m
+[32m+[m[32m        byte[] plaintext = null;[m
+[32m+[m[32m        byte[] fileKey = null;[m
+[32m+[m[32m        byte[] wrappingKey = null;[m
+[32m+[m[32m        Path temporary = null;[m
+[32m+[m
+[32m+[m[32m        try {[m
+[32m+[m[32m            plaintext = readSource(source);[m
+[32m+[m
+[32m+[m[32m            String fileId = UUID.randomUUID().toString();[m
+[32m+[m[32m            byte[] salt = CryptoSupport.createSalt();[m
+[32m+[m
+[32m+[m[32m            fileKey = CryptoSupport.createFileKey();[m
+[32m+[m[32m            wrappingKey = CryptoSupport.deriveWrappingKey(password, salt);[m
+[32m+[m
+[32m+[m[32m            byte[] protectedKey = CryptoSupport.encrypt([m
+[32m+[m[32m                fileKey,[m
+[32m+[m[32m                wrappingKey,[m
+[32m+[m[32m                context(fileId, "key")[m
+[32m+[m[32m            );[m
+[32m+[m
+[32m+[m[32m            byte[] encryptedContents = CryptoSupport.encrypt([m
+[32m+[m[32m                plaintext,[m
+[32m+[m[32m                fileKey,[m
+[32m+[m[32m                context(fileId, "data")[m
+[32m+[m[32m            );[m
+[32m+[m
+[32m+[m[32m            temporary = Files.createTempFile([m
+[32m+[m[32m                userDirectory,[m
+[32m+[m[32m                ".encrypt-",[m
+[32m+[m[32m                ".tmp",[m
+[32m+[m[32m                PosixFilePermissions.asFileAttribute(FILE_PERMISSIONS)[m
+[32m+[m[32m            );[m
+[32m+[m
+[32m+[m[32m            try (DataOutputStream output = new DataOutputStream([m
+[32m+[m[32m                    Files.newOutputStream([m
+[32m+[m[32m                        temporary,[m
+[32m+[m[32m                        StandardOpenOption.WRITE,[m
+[32m+[m[32m                        StandardOpenOption.TRUNCATE_EXISTING,[m
+[32m+[m[32m                        LinkOption.NOFOLLOW_LINKS))) {[m
+[32m+[m
+[32m+[m[32m                output.writeInt(FORMAT_MAGIC);[m
+[32m+[m[32m                output.write(salt);[m
+[32m+[m
+[32m+[m[32m                output.writeInt(protectedKey.length);[m
+[32m+[m[32m                output.write(protectedKey);[m
+[32m+[m
+[32m+[m[32m                output.writeInt(encryptedContents.length);[m
+[32m+[m[32m                output.write(encryptedContents);[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            Path destination = userDirectory.resolve(fileId + ".sfm");[m
+[32m+[m
+[32m+[m[32m            // Publish the complete file without overwriting an existing name.[m
+[32m+[m[32m            Files.createLink(destination, temporary);[m
+[32m+[m
+[32m+[m[32m            return fileId;[m
+[32m+[m
+[32m+[m[32m        } finally {[m
+[32m+[m[32m            if (plaintext != null) {[m
+[32m+[m[32m                Arrays.fill(plaintext, (byte) 0);[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            if (fileKey != null) {[m
+[32m+[m[32m                Arrays.fill(fileKey, (byte) 0);[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            if (wrappingKey != null) {[m
+[32m+[m[32m                Arrays.fill(wrappingKey, (byte) 0);[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            if (temporary != null) {[m
+[32m+[m[32m                try {[m
+[32m+[m[32m                    Files.deleteIfExists(temporary);[m
+[32m+[m[32m                } catch (IOException e) {[m
+[32m+[m[32m                    System.err.println([m
+[32m+[m[32m                        "Warning: a temporary encrypted file "[m
+[32m+[m[32m                        + "could not be removed."[m
+[32m+[m[32m                    );[m
+[32m+[m[32m                }[m
+[32m+[m[32m            }[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m[32m    public java.util.List<String> list() throws IOException {[m
+[32m+[m[32m        java.util.List<String> fileIds = new java.util.ArrayList<>();[m
+[32m+[m
+[32m+[m[32m        UserPrincipal owner = Files.getOwner([m
+[32m+[m[32m            userDirectory, LinkOption.NOFOLLOW_LINKS[m
+[32m+[m[32m        );[m
+[32m+[m
+[32m+[m[32m        int entriesChecked = 0;[m
+[32m+[m
+[32m+[m[32m        try (java.nio.file.DirectoryStream<Path> entries =[m
+[32m+[m[32m                Files.newDirectoryStream(userDirectory)) {[m
+[32m+[m
+[32m+[m[32m            for (Path entry : entries) {[m
+[32m+[m[32m                if (++entriesChecked > 10_000) {[m
+[32m+[m[32m                    throw new IOException([m
+[32m+[m[32m                        "Storage contains too many entries to list."[m
+[32m+[m[32m                    );[m
+[32m+[m[32m                }[m
+[32m+[m
+[32m+[m[32m                String filename = entry.getFileName().toString();[m
+[32m+[m
+[32m+[m[32m                // Ignore temporary files and unrelated filenames.[m
+[32m+[m[32m                if (!filename.matches([m
+[32m+[m[32m                        "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"[m
+[32m+[m[32m                        + "[0-9a-f]{4}-[0-9a-f]{12}\\.sfm")) {[m
+[32m+[m[32m                    continue;[m
+[32m+[m[32m                }[m
+[32m+[m
+[32m+[m[32m                PosixFileAttributes attributes = Files.readAttributes([m
+[32m+[m[32m                    entry,[m
+[32m+[m[32m                    PosixFileAttributes.class,[m
+[32m+[m[32m                    LinkOption.NOFOLLOW_LINKS[m
+[32m+[m[32m                );[m
+[32m+[m
+[32m+[m[32m                if (!attributes.isRegularFile()[m
+[32m+[m[32m                        || !attributes.owner().equals(owner)[m
+[32m+[m[32m                        || !attributes.permissions().equals(FILE_PERMISSIONS)) {[m
+[32m+[m[32m                    throw new IOException("Unsafe stored file.");[m
+[32m+[m[32m                }[m
+[32m+[m
+[32m+[m[32m                fileIds.add(filename.substring(0, filename.length() - 4));[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m        } catch (java.nio.file.DirectoryIteratorException e) {[m
+[32m+[m[32m            throw e.getCause();[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        java.util.Collections.sort(fileIds);[m
+[32m+[m[32m        return fileIds;[m
+[32m+[m[32m    }[m
+[32m+[m[32m        public void decrypt(String fileId, Path output, char[] password)[m
+[32m+[m[32m            throws IOException, GeneralSecurityException {[m
+[32m+[m
+[32m+[m[32m        if (fileId == null || !fileId.matches([m
+[32m+[m[32m                "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"[m
+[32m+[m[32m                + "[0-9a-f]{4}-[0-9a-f]{12}")) {[m
+[32m+[m[32m            throw new IllegalArgumentException("Invalid file ID.");[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        // Look only inside the authenticated user's storage directory.[m
+[32m+[m[32m        Path storedFile = userDirectory.resolve(fileId + ".sfm");[m
+[32m+[m
+[32m+[m[32m        UserPrincipal owner = Files.getOwner([m
+[32m+[m[32m            userDirectory, LinkOption.NOFOLLOW_LINKS[m
+[32m+[m[32m        );[m
+[32m+[m
+[32m+[m[32m        PosixFileAttributes attributes = Files.readAttributes([m
+[32m+[m[32m            storedFile,[m
+[32m+[m[32m            PosixFileAttributes.class,[m
+[32m+[m[32m            LinkOption.NOFOLLOW_LINKS[m
+[32m+[m[32m        );[m
+[32m+[m
+[32m+[m[32m        if (!attributes.isRegularFile()[m
+[32m+[m[32m                || !attributes.owner().equals(owner)[m
+[32m+[m[32m                || !attributes.permissions().equals(FILE_PERMISSIONS)) {[m
+[32m+[m[32m            throw new IOException("Unsafe stored file.");[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        // Version 1 adds 116 bytes of headers and encryption overhead.[m
+[32m+[m[32m        if (attributes.size() < 116[m
+[32m+[m[32m                || attributes.size() >[m
+[32m+[m[32m                    CryptoSupport.MAX_PLAINTEXT_BYTES + 116L) {[m
+[32m+[m[32m            throw new IOException("Invalid stored file size.");[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        byte[] salt = new byte[CryptoSupport.SALT_BYTES];[m
+[32m+[m[32m        byte[] protectedKey;[m
+[32m+[m[32m        byte[] encryptedContents;[m
+[32m+[m
+[32m+[m[32m        try (java.io.DataInputStream input = new java.io.DataInputStream([m
+[32m+[m[32m                Files.newInputStream([m
+[32m+[m[32m                    storedFile,[m
+[32m+[m[32m                    StandardOpenOption.READ,[m
+[32m+[m[32m                    LinkOption.NOFOLLOW_LINKS))) {[m
+[32m+[m
+[32m+[m[32m            if (input.readInt() != FORMAT_MAGIC) {[m
+[32m+[m[32m                throw new IOException("Unsupported stored file format.");[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            input.readFully(salt);[m
+[32m+[m
+[32m+[m[32m            // 32-byte key + 12-byte nonce + 16-byte authentication tag.[m
+[32m+[m[32m            int protectedKeyLength = input.readInt();[m
+[32m+[m
+[32m+[m[32m            if (protectedKeyLength != 60) {[m
+[32m+[m[32m                throw new IOException("Invalid protected key size.");[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            protectedKey = new byte[protectedKeyLength];[m
+[32m+[m[32m            input.readFully(protectedKey);[m
+[32m+[m
+[32m+[m[32m            int encryptedLength = input.readInt();[m
+[32m+[m
+[32m+[m[32m            if (encryptedLength < 28[m
+[32m+[m[32m                    || encryptedLength >[m
+[32m+[m[32m                        CryptoSupport.MAX_PLAINTEXT_BYTES + 28) {[m
+[32m+[m[32m                throw new IOException("Invalid encrypted content size.");[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            encryptedContents = new byte[encryptedLength];[m
+[32m+[m[32m            input.readFully(encryptedContents);[m
+[32m+[m
+[32m+[m[32m            if (input.read() != -1) {[m
+[32m+[m[32m                throw new IOException("Unexpected trailing data.");[m
+[32m+[m[32m            }[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        byte[] wrappingKey = null;[m
+[32m+[m[32m        byte[] fileKey = null;[m
+[32m+[m[32m        byte[] plaintext = null;[m
+[32m+[m
+[32m+[m[32m        try {[m
+[32m+[m[32m            wrappingKey = CryptoSupport.deriveWrappingKey(password, salt);[m
+[32m+[m
+[32m+[m[32m            fileKey = CryptoSupport.decrypt([m
+[32m+[m[32m                protectedKey,[m
+[32m+[m[32m                wrappingKey,[m
+[32m+[m[32m                context(fileId, "key")[m
+[32m+[m[32m            );[m
+[32m+[m
+[32m+[m[32m            if (fileKey.length != CryptoSupport.KEY_BYTES) {[m
+[32m+[m[32m                throw new IOException("Invalid recovered file key.");[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            plaintext = CryptoSupport.decrypt([m
+[32m+[m[32m                encryptedContents,[m
+[32m+[m[32m                fileKey,[m
+[32m+[m[32m                context(fileId, "data")[m
+[32m+[m[32m            );[m
+[32m+[m
+[32m+[m[32m            // Nothing is written until both authentication tags pass.[m
+[32m+[m[32m            writePlaintext(output, plaintext);[m
+[32m+[m
+[32m+[m[32m        } finally {[m
+[32m+[m[32m            if (wrappingKey != null) {[m
+[32m+[m[32m                Arrays.fill(wrappingKey, (byte) 0);[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            if (fileKey != null) {[m
+[32m+[m[32m                Arrays.fill(fileKey, (byte) 0);[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            if (plaintext != null) {[m
+[32m+[m[32m                Arrays.fill(plaintext, (byte) 0);[m
+[32m+[m[32m            }[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    private void writePlaintext(Path output, byte[] plaintext)[m
+[32m+[m[32m            throws IOException {[m
+[32m+[m
+[32m+[m[32m        Path absolute = output.toAbsolutePath().normalize();[m
+[32m+[m[32m        Path parent = absolute.getParent();[m
+[32m+[m
+[32m+[m[32m        if (parent == null) {[m
+[32m+[m[32m            throw new IllegalArgumentException("Invalid output path.");[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        Path realParent = parent.toRealPath();[m
+[32m+[m[32m        Path destination = realParent.resolve(absolute.getFileName());[m
+[32m+[m
+[32m+[m[32m        if (destination.startsWith(applicationDirectory)) {[m
+[32m+[m[32m            throw new IllegalArgumentException([m
+[32m+[m[32m                "Output cannot be inside application storage."[m
+[32m+[m[32m            );[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        UserPrincipal owner = Files.getOwner([m
+[32m+[m[32m            userDirectory, LinkOption.NOFOLLOW_LINKS[m
+[32m+[m[32m        );[m
+[32m+[m
+[32m+[m[32m        PosixFileAttributes parentAttributes = Files.readAttributes([m
+[32m+[m[32m            realParent,[m
+[32m+[m[32m            PosixFileAttributes.class,[m
+[32m+[m[32m            LinkOption.NOFOLLOW_LINKS[m
+[32m+[m[32m        );[m
+[32m+[m
+[32m+[m[32m        // Write into a directory controlled by the current Linux user.[m
+[32m+[m[32m        if (!parentAttributes.isDirectory()[m
+[32m+[m[32m                || !parentAttributes.owner().equals(owner)[m
+[32m+[m[32m                || parentAttributes.permissions().contains([m
+[32m+[m[32m                    PosixFilePermission.GROUP_WRITE)[m
+[32m+[m[32m                || parentAttributes.permissions().contains([m
+[32m+[m[32m                    PosixFilePermission.OTHERS_WRITE)) {[m
+[32m+[m[32m            throw new IOException("Unsafe output directory.");[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        Path temporary = null;[m
+[32m+[m
+[32m+[m[32m        try {[m
+[32m+[m[32m            temporary = Files.createTempFile([m
+[32m+[m[32m                realParent,[m
+[32m+[m[32m                ".sfm-decrypt-",[m
+[32m+[m[32m                ".tmp",[m
+[32m+[m[32m                PosixFilePermissions.asFileAttribute(FILE_PERMISSIONS)[m
+[32m+[m[32m            );[m
+[32m+[m
+[32m+[m[32m            Files.write([m
+[32m+[m[32m                temporary,[m
+[32m+[m[32m                plaintext,[m
+[32m+[m[32m                StandardOpenOption.WRITE,[m
+[32m+[m[32m                StandardOpenOption.TRUNCATE_EXISTING,[m
+[32m+[m[32m                LinkOption.NOFOLLOW_LINKS[m
+[32m+[m[32m            );[m
+[32m+[m
+[32m+[m[32m            // Fails if any entry already occupies the destination name.[m
+[32m+[m[32m            Files.createLink(destination, temporary);[m
+[32m+[m
+[32m+[m[32m        } finally {[m
+[32m+[m[32m            if (temporary != null) {[m
+[32m+[m[32m                try {[m
+[32m+[m[32m                    Files.deleteIfExists(temporary);[m
+[32m+[m[32m                } catch (IOException e) {[m
+[32m+[m[32m                    System.err.println([m
+[32m+[m[32m                        "Warning: a temporary plaintext file "[m
+[32m+[m[32m                        + "could not be removed."[m
+[32m+[m[32m                    );[m
+[32m+[m[32m                }[m
+[32m+[m[32m            }[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m[32m    private byte[] readSource(Path source) throws IOException {[m
+[32m+[m[32m        Path absolute = source.toAbsolutePath().normalize();[m
+[32m+[m[32m        Path parent = absolute.getParent();[m
+[32m+[m
+[32m+[m[32m        if (parent == null) {[m
+[32m+[m[32m            throw new IllegalArgumentException([m
+[32m+[m[32m                "Source must be a regular file."[m
+[32m+[m[32m            );[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        // Resolve parent directories while retaining the final path component.[m
+[32m+[m[32m        Path resolved = parent.toRealPath().resolve(absolute.getFileName());[m
+[32m+[m
+[32m+[m[32m        if (resolved.startsWith(applicationDirectory)) {[m
+[32m+[m[32m            throw new IllegalArgumentException([m
+[32m+[m[32m                "Source cannot be inside application storage."[m
+[32m+[m[32m            );[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        PosixFileAttributes attributes = Files.readAttributes([m
+[32m+[m[32m            resolved,[m
+[32m+[m[32m            PosixFileAttributes.class,[m
+[32m+[m[32m            LinkOption.NOFOLLOW_LINKS[m
+[32m+[m[32m        );[m
+[32m+[m
+[32m+[m[32m        if (!attributes.isRegularFile()) {[m
+[32m+[m[32m            throw new IllegalArgumentException([m
+[32m+[m[32m                "Source must be a regular file, not a symbolic link."[m
+[32m+[m[32m            );[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        if (attributes.size() > CryptoSupport.MAX_PLAINTEXT_BYTES) {[m
+[32m+[m[32m            throw new IllegalArgumentException([m
+[32m+[m[32m                "Source exceeds the 16 MiB limit."[m
+[32m+[m[32m            );[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        byte[] contents;[m
+[32m+[m
+[32m+[m[32m        try (InputStream input = Files.newInputStream([m
+[32m+[m[32m                resolved,[m
+[32m+[m[32m                StandardOpenOption.READ,[m
+[32m+[m[32m                LinkOption.NOFOLLOW_LINKS)) {[m
+[32m+[m
+[32m+[m[32m            // Enforce the limit during reading too, in case the file grows.[m
+[32m+[m[32m            contents = input.readNBytes([m
+[32m+[m[32m                CryptoSupport.MAX_PLAINTEXT_BYTES + 1[m
+[32m+[m[32m            );[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        if (contents.length > CryptoSupport.MAX_PLAINTEXT_BYTES) {[m
+[32m+[m[32m            Arrays.fill(contents, (byte) 0);[m
+[32m+[m
+[32m+[m[32m            throw new IllegalArgumentException([m
+[32m+[m[32m                "Source exceeds the 16 MiB limit."[m
+[32m+[m[32m            );[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        return contents;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    private byte[] context(String fileId, String purpose) {[m
+[32m+[m[32m        return ("SFM-v1|" + username + "|" + fileId + "|" + purpose)[m
+[32m+[m[32m            .getBytes(StandardCharsets.UTF_8);[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+\ No newline at end of file[m
+[1mdiff --git a/src/Main.java b/src/Main.java[m
+[1mindex 8c5b75d..47fe66f 100644[m
+[1m--- a/src/Main.java[m
+[1m+++ b/src/Main.java[m
+[36m@@ -95,22 +95,78 @@[m [mpublic class Main {[m
+             if (!users.authenticate(username, password)) {[m
+                 return error("Invalid username or password.");[m
+             }[m
+[32m+[m[32m            if (command.equals("list")) {[m
+[32m+[m[32m                FileStore files = new FileStore(users, username);[m
+[32m+[m[32m                java.util.List<String> fileIds = files.list();[m
+[32m+[m
+[32m+[m[32m                if (fileIds.isEmpty()) {[m
+[32m+[m[32m                    System.out.println("No stored files.");[m
+[32m+[m[32m                } else {[m
+[32m+[m[32m                    System.out.println("Stored file IDs:");[m
+[32m+[m
+[32m+[m[32m                    for (String fileId : fileIds) {[m
+[32m+[m[32m                        System.out.println(fileId);[m
+[32m+[m[32m                    }[m
+[32m+[m[32m                }[m
+[32m+[m
+[32m+[m[32m                return 0;[m
+[32m+[m[32m            }[m
+[32m+[m[32m            if (command.equals("decrypt")) {[m
+[32m+[m[32m                FileStore files = new FileStore(users, username);[m
+[32m+[m
+[32m+[m[32m                try {[m
+[32m+[m[32m                    files.decrypt([m
+[32m+[m[32m                        args[2],[m
+[32m+[m[32m                        java.nio.file.Path.of(args[3]),[m
+[32m+[m[32m                        password[m
+[32m+[m[32m                    );[m
+[32m+[m
+[32m+[m[32m                } catch (java.nio.file.FileAlreadyExistsException e) {[m
+[32m+[m[32m                    return error([m
+[32m+[m[32m                        "Output already exists. Choose a new output filename."[m
+[32m+[m[32m                    );[m
+[32m+[m
+[32m+[m[32m                } catch (javax.crypto.AEADBadTagException e) {[m
+[32m+[m[32m                    return error([m
+[32m+[m[32m                        "File integrity verification failed. "[m
+[32m+[m[32m                        + "No output file was created."[m
+[32m+[m[32m                    );[m
+[32m+[m[32m                }[m
+[32m+[m
+[32m+[m[32m                System.out.println("File decrypted successfully.");[m
+[32m+[m[32m                return 0;[m
+[32m+[m[32m            }[m
+[32m+[m[32m            if (command.equals("encrypt")) {[m
+[32m+[m[32m                FileStore files = new FileStore(users, username);[m
+[32m+[m
+[32m+[m[32m                String fileId = files.encrypt([m
+[32m+[m[32m                    java.nio.file.Path.of(args[2]),[m
+[32m+[m[32m                    password[m
+[32m+[m[32m                );[m
+[32m+[m
+[32m+[m[32m                System.out.println("File encrypted successfully.");[m
+[32m+[m[32m                System.out.println("File ID: " + fileId);[m
+[32m+[m[32m                return 0;[m
+[32m+[m[32m            }[m
+ [m
+             System.err.println([m
+                 "Authentication successful. "[m
+                 + "This file operation is not implemented yet."[m
+             );[m
+             return 2;[m
+[31m-[m
+[32m+[m[41m        [m
+         } catch (IllegalArgumentException | IllegalStateException e) {[m
+             return error(e.getMessage());[m
+ [m
+         } catch (java.security.GeneralSecurityException e) {[m
+[31m-            return error("Authentication could not be completed.");[m
+[32m+[m[32m            return error([m
+[32m+[m[32m                "The cryptographic operation could not be completed."[m
+[32m+[m[32m            );[m
+ [m
+         } catch (java.io.IOException | UnsupportedOperationException e) {[m
+             return error([m
+[31m-                "Account storage is unavailable, unsafe, or invalid."[m
+[32m+[m[32m                "The operation failed. Check the file path, "[m
+[32m+[m[32m                + "permissions, and available storage."[m
+             );[m
+ [m
+         } finally {[m
+[36m@@ -137,7 +193,11 @@[m [mpublic class Main {[m
+         System.out.println("  decrypt USERNAME FILE_ID OUTPUT");[m
+         System.out.println("  delete USERNAME FILE_ID");[m
+         System.out.println();[m
+[31m-        System.out.println("Paths containing spaces must be enclosed in quotes.");[m
+[31m-        System.out.println("Only help is fully implemented at this stage.");[m
+[32m+[m[32m        System.out.println([m
+[32m+[m[32m            "Currently implemented: help, register, encrypt, list, and decrypt."[m
+[32m+[m[32m        );[m
+[32m+[m[32m        System.out.println([m
+[32m+[m[32m            "Maximum source file size: 16 MiB. Original files are retained."[m
+[32m+[m[32m        );[m
+     }[m
+ }[m
+[1mdiff --git a/src/UserStore.java b/src/UserStore.java[m
+[1mindex b45ebfb..f65db81 100644[m
+[1m--- a/src/UserStore.java[m
+[1m+++ b/src/UserStore.java[m
+[36m@@ -219,4 +219,7 @@[m [mpublic final class UserStore {[m
+             Arrays.fill(expectedHash, (byte) 0);[m
+         }[m
+     }[m
+[32m+[m[32m    Path storageDirectory() {[m
+[32m+[m[32m        return directory;[m
+[32m+[m[32m    }[m
+ }[m
+\ No newline at end of file[m

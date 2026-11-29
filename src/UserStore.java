@@ -219,4 +219,7 @@ public final class UserStore {
             Arrays.fill(expectedHash, (byte) 0);
         }
     }
+    Path storageDirectory() {
+        return directory;
+    }
 }

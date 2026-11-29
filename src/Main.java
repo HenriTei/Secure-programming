@@ -95,22 +95,78 @@ public class Main {
             if (!users.authenticate(username, password)) {
                 return error("Invalid username or password.");
             }
+            if (command.equals("list")) {
+                FileStore files = new FileStore(users, username);
+                java.util.List<String> fileIds = files.list();
+
+                if (fileIds.isEmpty()) {
+                    System.out.println("No stored files.");
+                } else {
+                    System.out.println("Stored file IDs:");
+
+                    for (String fileId : fileIds) {
+                        System.out.println(fileId);
+                    }
+                }
+
+                return 0;
+            }
+            if (command.equals("decrypt")) {
+                FileStore files = new FileStore(users, username);
+
+                try {
+                    files.decrypt(
+                        args[2],
+                        java.nio.file.Path.of(args[3]),
+                        password
+                    );
+
+                } catch (java.nio.file.FileAlreadyExistsException e) {
+                    return error(
+                        "Output already exists. Choose a new output filename."
+                    );
+
+                } catch (javax.crypto.AEADBadTagException e) {
+                    return error(
+                        "File integrity verification failed. "
+                        + "No output file was created."
+                    );
+                }
+
+                System.out.println("File decrypted successfully.");
+                return 0;
+            }
+            if (command.equals("encrypt")) {
+                FileStore files = new FileStore(users, username);
+
+                String fileId = files.encrypt(
+                    java.nio.file.Path.of(args[2]),
+                    password
+                );
+
+                System.out.println("File encrypted successfully.");
+                System.out.println("File ID: " + fileId);
+                return 0;
+            }
 
             System.err.println(
                 "Authentication successful. "
                 + "This file operation is not implemented yet."
             );
             return 2;
-
+        
         } catch (IllegalArgumentException | IllegalStateException e) {
             return error(e.getMessage());
 
         } catch (java.security.GeneralSecurityException e) {
-            return error("Authentication could not be completed.");
+            return error(
+                "The cryptographic operation could not be completed."
+            );
 
         } catch (java.io.IOException | UnsupportedOperationException e) {
             return error(
-                "Account storage is unavailable, unsafe, or invalid."
+                "The operation failed. Check the file path, "
+                + "permissions, and available storage."
             );
 
         } finally {
@@ -137,7 +193,11 @@ public class Main {
         System.out.println("  decrypt USERNAME FILE_ID OUTPUT");
         System.out.println("  delete USERNAME FILE_ID");
         System.out.println();
-        System.out.println("Paths containing spaces must be enclosed in quotes.");
-        System.out.println("Only help is fully implemented at this stage.");
+        System.out.println(
+            "Currently implemented: help, register, encrypt, list, and decrypt."
+        );
+        System.out.println(
+            "Maximum source file size: 16 MiB. Original files are retained."
+        );
     }
 }
