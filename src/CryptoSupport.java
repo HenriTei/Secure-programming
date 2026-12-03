@@ -21,7 +21,7 @@ public final class CryptoSupport {
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    // Separates encryption-key derivation from password verification.
+    
     private static final byte[] KEY_PURPOSE =
         "SFM-file-key-v1:".getBytes(StandardCharsets.US_ASCII);
 
@@ -72,7 +72,13 @@ public final class CryptoSupport {
             SecretKeyFactory factory =
                 SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
 
-            return factory.generateSecret(specification).getEncoded();
+            javax.crypto.SecretKey generated = factory.generateSecret(specification);
+            try {
+                return generated.getEncoded();
+            } finally {
+                try { generated.destroy(); }
+                catch (javax.security.auth.DestroyFailedException e) { }
+            }
         } finally {
             specification.clearPassword();
         }
@@ -94,23 +100,26 @@ public final class CryptoSupport {
 
         byte[] nonce = randomBytes(NONCE_BYTES);
 
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(
-            Cipher.ENCRYPT_MODE,
-            new SecretKeySpec(key, "AES"),
-            new GCMParameterSpec(TAG_BITS, nonce)
-        );
-        cipher.updateAAD(context);
-
-        // Java appends the authentication tag to the ciphertext.
-        byte[] ciphertext = cipher.doFinal(plaintext);
-
-        // Stored layout: nonce followed by ciphertext and tag.
-        return ByteBuffer
-            .allocate(NONCE_BYTES + ciphertext.length)
-            .put(nonce)
-            .put(ciphertext)
-            .array();
+        SecretKeySpec secretKey = new SecretKeySpec(key, "AES");
+        byte[] output = null;
+        boolean complete = false;
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey, new GCMParameterSpec(TAG_BITS, nonce));
+            cipher.updateAAD(context);
+            output = new byte[NONCE_BYTES + cipher.getOutputSize(plaintext.length)];
+            System.arraycopy(nonce, 0, output, 0, NONCE_BYTES);
+            int written = cipher.doFinal(plaintext, 0, plaintext.length, output, NONCE_BYTES);
+            if (written != output.length - NONCE_BYTES) {
+                throw new GeneralSecurityException("Unexpected encrypted size.");
+            }
+            complete = true;
+            return output;
+        } finally {
+            if (!complete && output != null) Arrays.fill(output, (byte) 0);
+            try { secretKey.destroy(); }
+            catch (javax.security.auth.DestroyFailedException e) { }
+        }
     }
 
     public static byte[] decrypt(
@@ -131,20 +140,16 @@ public final class CryptoSupport {
 
         byte[] nonce = Arrays.copyOfRange(encrypted, 0, NONCE_BYTES);
 
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(
-            Cipher.DECRYPT_MODE,
-            new SecretKeySpec(key, "AES"),
-            new GCMParameterSpec(TAG_BITS, nonce)
-        );
-        cipher.updateAAD(context);
-
-        // Returns plaintext only if authentication succeeds.
-        return cipher.doFinal(
-            encrypted,
-            NONCE_BYTES,
-            encrypted.length - NONCE_BYTES
-        );
+        SecretKeySpec secretKey = new SecretKeySpec(key, "AES");
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, new GCMParameterSpec(TAG_BITS, nonce));
+            cipher.updateAAD(context);
+            return cipher.doFinal(encrypted, NONCE_BYTES, encrypted.length - NONCE_BYTES);
+        } finally {
+            try { secretKey.destroy(); }
+            catch (javax.security.auth.DestroyFailedException e) { }
+        }
     }
 
     private static void validateKeyAndContext(

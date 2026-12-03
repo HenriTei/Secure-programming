@@ -47,7 +47,13 @@ public final class PasswordHasher {
             SecretKeyFactory factory =
                 SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
 
-            return factory.generateSecret(specification).getEncoded();
+            javax.crypto.SecretKey generated = factory.generateSecret(specification);
+            try {
+                return generated.getEncoded();
+            } finally {
+                try { generated.destroy(); }
+                catch (javax.security.auth.DestroyFailedException e) { }
+            }
         } finally {
             specification.clearPassword();
         }

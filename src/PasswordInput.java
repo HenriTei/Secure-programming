@@ -6,7 +6,7 @@ public final class PasswordInput {
     private PasswordInput() {
     }
 
-    // Used during registration: enter and confirm a new password.
+    
     public static char[] readConfirmed() {
         Console console = System.console();
 
@@ -16,7 +16,7 @@ public final class PasswordInput {
             );
         }
 
-        char[] password = console.readPassword("Password: ");
+        char[] password = SecretMemory.track(console.readPassword("Password: "));
 
         if (password == null) {
             throw new IllegalArgumentException(
@@ -28,13 +28,13 @@ public final class PasswordInput {
         char[] confirmation = null;
 
         try {
-            if (password.length < 10 || password.length > 128) {
+            if (!PasswordPolicy.validNewLength(password)) {
                 throw new IllegalArgumentException(
-                    "Use a password between 10 and 128 characters."
+                    "Use at least 15 characters, up to 128 UTF-16 code units."
                 );
             }
 
-            confirmation = console.readPassword("Confirm password: ");
+            confirmation = SecretMemory.track(console.readPassword("Confirm password: "));
 
             if (confirmation == null) {
                 throw new IllegalArgumentException(
@@ -53,16 +53,16 @@ public final class PasswordInput {
 
         } finally {
             if (confirmation != null) {
-                Arrays.fill(confirmation, '\0');
+                SecretMemory.clear(confirmation);
             }
 
             if (!accepted) {
-                Arrays.fill(password, '\0');
+                SecretMemory.clear(password);
             }
         }
     }
 
-    // Used during authentication: enter an existing password once.
+    
     public static char[] read() {
         Console console = System.console();
 
@@ -72,7 +72,7 @@ public final class PasswordInput {
             );
         }
 
-        char[] password = console.readPassword("Password: ");
+        char[] password = SecretMemory.track(console.readPassword("Password: "));
 
         if (password == null) {
             throw new IllegalArgumentException(
@@ -81,7 +81,7 @@ public final class PasswordInput {
         }
 
         if (password.length < 10 || password.length > 128) {
-            Arrays.fill(password, '\0');
+            SecretMemory.clear(password);
 
             throw new IllegalArgumentException(
                 "Invalid username or password."

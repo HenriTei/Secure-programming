@@ -4,7 +4,6 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -17,9 +16,6 @@ import java.util.Set;
 public final class UserStore {
     private static final Set<PosixFilePermission> DIRECTORY_PERMISSIONS =
         PosixFilePermissions.fromString("rwx------");
-
-    private static final Set<PosixFilePermission> FILE_PERMISSIONS =
-        PosixFilePermissions.fromString("rw-------");
 
     private final Path directory;
 
@@ -34,7 +30,6 @@ public final class UserStore {
             home, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS
         );
 
-        // Other OS users must not be able to replace our storage directory.
         if (!homeAttributes.owner().equals(currentUser)
                 || homeAttributes.permissions().contains(
                     PosixFilePermission.GROUP_WRITE)
@@ -51,7 +46,7 @@ public final class UserStore {
                 PosixFilePermissions.asFileAttribute(DIRECTORY_PERMISSIONS)
             );
         } catch (FileAlreadyExistsException e) {
-            // Existing storage is accepted only after validation below.
+            
         }
 
         PosixFileAttributes attributes = Files.readAttributes(
@@ -65,160 +60,105 @@ public final class UserStore {
         }
     }
 
+    private static final byte[] ACCOUNT_PREFIX = ("version=1\n"
+        + "algorithm=PBKDF2WithHmacSHA256\n"
+        + "iterations=" + PasswordHasher.ITERATIONS + "\nsalt=")
+        .getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] HASH_PREFIX = "\nhash=".getBytes(StandardCharsets.US_ASCII);
+
     public void register(String username, char[] password)
             throws IOException, GeneralSecurityException {
-
-        // Validate here too, so this class is safe to call independently.
-        if (username == null
-                || !username.matches("[a-z][a-z0-9_]{2,31}")) {
-            throw new IllegalArgumentException("Invalid username.");
-        }
-
-        Path account = directory.resolve(username + ".account");
+        validateUsername(username);
+        PasswordPolicy.validateNew(username, password);
         byte[] salt = PasswordHasher.createSalt();
-        byte[] hash = PasswordHasher.hash(password, salt);
-        Path temporary = null;
-
+        byte[] hash = null;
+        byte[] encodedSalt = null;
+        byte[] encodedHash = null;
+        byte[] record = null;
         try {
-            Base64.Encoder encoder = Base64.getEncoder();
-
-            String record =
-                "version=1\n"
-                + "algorithm=PBKDF2WithHmacSHA256\n"
-                + "iterations=" + PasswordHasher.ITERATIONS + "\n"
-                + "salt=" + encoder.encodeToString(salt) + "\n"
-                + "hash=" + encoder.encodeToString(hash) + "\n";
-
-            temporary = Files.createTempFile(
-                directory,
-                ".registration-",
-                ".tmp",
-                PosixFilePermissions.asFileAttribute(FILE_PERMISSIONS)
-            );
-
-            Files.writeString(
-                temporary,
-                record,
-                StandardCharsets.UTF_8,
-                StandardOpenOption.WRITE,
-                StandardOpenOption.TRUNCATE_EXISTING,
-                LinkOption.NOFOLLOW_LINKS
-            );
-
-            // Publish the completed record without overwriting an account.
-            // On our Linux filesystem, an existing name makes this fail.
-            Files.createLink(account, temporary);
-        } finally {
-            Arrays.fill(hash, (byte) 0);
-
-            if (temporary != null) {
-                try {
-                    Files.deleteIfExists(temporary);
-                } catch (IOException e) {
-                    System.err.println(
-                        "Warning: a temporary registration file "
-                        + "could not be removed."
-                    );
-                }
+            hash = PasswordHasher.hash(password, salt);
+            encodedSalt = Base64.getEncoder().encode(salt);
+            encodedHash = Base64.getEncoder().encode(hash);
+            record = java.nio.ByteBuffer.allocate(ACCOUNT_PREFIX.length
+                    + encodedSalt.length + HASH_PREFIX.length + encodedHash.length + 1)
+                .put(ACCOUNT_PREFIX).put(encodedSalt).put(HASH_PREFIX).put(encodedHash)
+                .put((byte) '\n').array();
+            try (SafeFileAccess.Directory parent = SafeFileAccess.openDirectory(directory, true)) {
+                parent.writeNew(username + ".account", record);
             }
+        } finally {
+            wipe(hash);
+            wipe(salt);
+            wipe(encodedSalt);
+            wipe(encodedHash);
+            wipe(record);
         }
     }
+
     public boolean authenticate(String username, char[] password)
-        throws IOException, GeneralSecurityException {
-
-        if (username == null
-                || !username.matches("[a-z][a-z0-9_]{2,31}")) {
-            throw new IllegalArgumentException("Invalid username.");
-        }
-
-        if (password == null
-                || password.length < 10
-                || password.length > 128) {
-            return false;
-        }
-
-        Path account = directory.resolve(username + ".account");
-        byte[] contents;
-
+            throws IOException, GeneralSecurityException {
+        validateUsername(username);
+        if (password == null || password.length < 10 || password.length > 128) return false;
+        byte[] contents = null;
+        byte[] encodedSalt = null;
+        byte[] encodedHash = null;
+        byte[] salt = null;
+        byte[] expectedHash = null;
         try {
-            PosixFileAttributes attributes = Files.readAttributes(
-                account,
-                PosixFileAttributes.class,
-                LinkOption.NOFOLLOW_LINKS
-            );
-
-            UserPrincipal owner = Files.getOwner(
-                directory, LinkOption.NOFOLLOW_LINKS
-            );
-
-            if (!attributes.isRegularFile()
-                    || !attributes.owner().equals(owner)
-                    || !attributes.permissions().equals(FILE_PERMISSIONS)) {
-                throw new IOException("Unsafe account file.");
+            try (SafeFileAccess.Directory parent = SafeFileAccess.openDirectory(directory, true)) {
+                contents = parent.readSingleLink(username + ".account", 1024, true);
+            } catch (java.nio.file.NoSuchFileException e) {
+                PasswordHasher.verify(password, new byte[PasswordHasher.SALT_BYTES],
+                    new byte[PasswordHasher.HASH_BYTES]);
+                return false;
             }
-
-            try (java.io.InputStream input = Files.newInputStream(
-                    account,
-                    StandardOpenOption.READ,
-                    LinkOption.NOFOLLOW_LINKS)) {
-
-                // Read one extra byte to detect an oversized record.
-                contents = input.readNBytes(1025);
+            int saltStart = ACCOUNT_PREFIX.length;
+            int hashPrefixStart = saltStart + 24;
+            int hashStart = hashPrefixStart + HASH_PREFIX.length;
+            if (contents.length != hashStart + 44 + 1
+                    || contents[contents.length - 1] != '\n') {
+                throw new IOException("Invalid account record.");
             }
-
-        } catch (java.nio.file.NoSuchFileException e) {
-            // Still perform password hashing for an unknown username.
-            // This reduces the obvious timing difference, but does not
-            // guarantee identical timing for all authentication attempts.
-            PasswordHasher.verify(
-                password,
-                new byte[PasswordHasher.SALT_BYTES],
-                new byte[PasswordHasher.HASH_BYTES]
-            );
-            return false;
-        }
-
-        if (contents.length > 1024) {
-            throw new IOException("Account record is too large.");
-        }
-
-        String record = new String(contents, StandardCharsets.UTF_8);
-        String[] lines = record.split("\n", -1);
-
-        // Accept exactly the format written by register().
-        if (lines.length != 6
-                || !lines[0].equals("version=1")
-                || !lines[1].equals("algorithm=PBKDF2WithHmacSHA256")
-                || !lines[2].equals(
-                    "iterations=" + PasswordHasher.ITERATIONS)
-                || !lines[3].startsWith("salt=")
-                || !lines[4].startsWith("hash=")
-                || !lines[5].isEmpty()) {
-            throw new IOException("Invalid account record.");
-        }
-
-        byte[] salt;
-        byte[] expectedHash;
-
-        try {
-            Base64.Decoder decoder = Base64.getDecoder();
-            salt = decoder.decode(lines[3].substring(5));
-            expectedHash = decoder.decode(lines[4].substring(5));
-        } catch (IllegalArgumentException e) {
-            throw new IOException("Invalid account encoding.", e);
-        }
-
-        try {
+            for (int i = 0; i < ACCOUNT_PREFIX.length; i++) {
+                if (contents[i] != ACCOUNT_PREFIX[i]) throw new IOException("Invalid account record.");
+            }
+            for (int i = 0; i < HASH_PREFIX.length; i++) {
+                if (contents[hashPrefixStart + i] != HASH_PREFIX[i]) {
+                    throw new IOException("Invalid account record.");
+                }
+            }
+            encodedSalt = Arrays.copyOfRange(contents, saltStart, hashPrefixStart);
+            encodedHash = Arrays.copyOfRange(contents, hashStart, contents.length - 1);
+            try {
+                salt = Base64.getDecoder().decode(encodedSalt);
+                expectedHash = Base64.getDecoder().decode(encodedHash);
+            } catch (IllegalArgumentException e) {
+                throw new IOException("Invalid account encoding.");
+            }
             if (salt.length != PasswordHasher.SALT_BYTES
                     || expectedHash.length != PasswordHasher.HASH_BYTES) {
                 throw new IOException("Invalid account record.");
             }
-
             return PasswordHasher.verify(password, salt, expectedHash);
         } finally {
-            Arrays.fill(expectedHash, (byte) 0);
+            wipe(contents);
+            wipe(encodedSalt);
+            wipe(encodedHash);
+            wipe(salt);
+            wipe(expectedHash);
         }
     }
+
+    private static void validateUsername(String username) {
+        if (username == null || !username.matches("[a-z][a-z0-9_]{2,31}")) {
+            throw new IllegalArgumentException("Invalid username.");
+        }
+    }
+
+    private static void wipe(byte[] bytes) {
+        if (bytes != null) Arrays.fill(bytes, (byte) 0);
+    }
+
     Path storageDirectory() {
         return directory;
     }
