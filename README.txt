@@ -121,10 +121,8 @@ That adds 36 boundary, 16 CLI logging and 17 CLI authentication/concurrency asse
 
 ## Documentation and attribution
 
-Docs/Deliverables.pdf is the original Checkpoint 1 plan. It uses future tense and should be retained as historical design material rather than presented as the final implementation report. Checkpoint 3 requires a draft report with Introduction, Implementation, Security Analysis and Conclusion, following the course's TalTech formatting instructions.
+Docs/Deliverables.pdf is the original Checkpoint 1 plan. It uses future tense and should be retained as historical design material rather than presented as the final implementation report.
 
 PasswordBlocklist.java contains data derived from the SecLists NCSC common-password list. Retain LICENSE-SecLists.txt with the project. Its pinned source is:
 
 https://github.com/danielmiessler/SecLists/blob/7714b779e1509dbf686b3f196d6f591bc98646bc/Passwords/Common-Credentials/100k-most-used-passwords-NCSC.txt
-
-The source snapshot contains 99,840 entries. The 331 entries that can satisfy the new length bounds are represented by SHA-256 digests for local matching; other entries fail length validation. This is a fixed historical blocklist, not a live check against every breach. SHA-256 is used only for blocklist membership; account verifiers still use salted PBKDF2.
